@@ -2013,9 +2013,10 @@ def _load_enabled_toolsets(work_mode: str | None = None) -> list[str] | None:
         from tui_gateway.work_modes import toolsets_for_work_mode
 
         if selected := toolsets_for_work_mode(work_mode):
-            # Project tooling is Desktop-only and deliberately outside the core
-            # tool list. Include it for every named mode, matching the existing
-            # GUI resolver below without expanding other agent surfaces.
+            # Project creation/switching is intentionally unavailable to the
+            # retrieval-only mode. Other Desktop modes retain project tooling.
+            if work_mode == "search_read":
+                return sorted(selected)
             return sorted({*selected, "project"})
 
     explicit = [

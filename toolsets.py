@@ -79,6 +79,15 @@ TOOLSETS = {
         "includes": [],
     },
 
+    # Retrieval-only foundation for Search & Read. Do not include core: it
+    # grants execution, arbitrary file writes, and skill mutation.
+    "read_only": {
+        "description": "Read/search files and durable context without shell execution or file editing",
+        "tools": ["read_file", "search_files", "skills_list", "skill_view",
+                  "todo", "memory", "session_search", "clarify"],
+        "includes": [],
+    },
+
     # Explicit market-data allowlist, not the whole brokerage integration.
     # Runtime MCP registration still applies the user's configured tool filter.
     "robinhood_research": {

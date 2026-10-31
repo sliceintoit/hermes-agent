@@ -18,7 +18,7 @@ DEFAULT_WORK_MODE: Final = "everyday"
 # the lean, predictable choices exposed by the Desktop new-session selector.
 WORK_MODE_TOOLSETS: Final[dict[str, tuple[str, ...] | None]] = {
     "everyday": ("core",),
-    "search_read": ("core", "web", "vision"),
+    "search_read": ("read_only", "web", "vision"),
     "build_websites": ("coding", "browser_auth"),
     "automate": ("automation",),
     "robinhood_research": ("core", "robinhood_research"),

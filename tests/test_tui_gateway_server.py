@@ -7873,7 +7873,7 @@ def test_start_agent_build_passes_session_model_override(monkeypatch):
 
 def test_named_work_modes_resolve_to_fixed_desktop_toolsets():
     assert server._load_enabled_toolsets("everyday") == ["core", "project"]
-    assert server._load_enabled_toolsets("search_read") == ["core", "project", "vision", "web"]
+    assert server._load_enabled_toolsets("search_read") == ["read_only", "vision", "web"]
     assert server._load_enabled_toolsets("build_websites") == ["browser_auth", "coding", "project"]
     assert server._load_enabled_toolsets("automate") == ["automation", "project"]
 
