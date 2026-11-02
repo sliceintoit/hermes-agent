@@ -14,9 +14,13 @@ The fix adds two safeguards:
    an ineffective compression so should_compress() anti-thrashing fires.
 """
 
+from copy import deepcopy
 from unittest.mock import patch, MagicMock
 
+import pytest
+
 from agent.context_compressor import ContextCompressor, _CHARS_PER_TOKEN
+from agent.model_metadata import estimate_messages_tokens_rough
 
 
 # ---------------------------------------------------------------------------
@@ -223,12 +227,61 @@ class TestEffectiveCompressionResetsCounter:
 
 
 # ---------------------------------------------------------------------------
+# Test: like-for-like effectiveness accounting
+# ---------------------------------------------------------------------------
+
+class TestComparableCompressionSavings:
+    def _weak_pass(self):
+        comp = _make_compressor()
+        messages = _build_session(12, words_per_turn=200)
+        head = comp._protect_head_size(messages)
+        comp._find_tail_cut_by_tokens = MagicMock(
+            side_effect=lambda messages, head_end, token_budget=None: head_end + 1,
+        )
+        comp._generate_summary = MagicMock(return_value=messages[head]["content"])
+        return comp, messages
+
+    def test_real_usage_cannot_create_fictitious_rough_savings(self):
+        comp, messages = self._weak_pass()
+        comp.compress(messages, current_tokens=450_000)
+        assert comp._last_compression_savings_pct < 10
+        assert comp._ineffective_compression_count == 1
+
+    def test_two_weak_passes_block_despite_large_provider_input(self):
+        comp, messages = self._weak_pass()
+        comp.compress(messages, current_tokens=450_000)
+        comp.compress(messages, current_tokens=450_000)
+        assert comp._ineffective_compression_count >= 2
+        assert not comp.should_compress(450_000)
+
+    def test_savings_do_not_depend_on_provider_or_preflight_scale(self):
+        low, messages = self._weak_pass()
+        high, _ = self._weak_pass()
+        low.compress(deepcopy(messages), current_tokens=20_000)
+        high.compress(deepcopy(messages), current_tokens=450_000)
+        assert low._last_compression_savings_pct == pytest.approx(high._last_compression_savings_pct)
+
+    def test_pruning_savings_are_measured_before_pruning(self):
+        comp, messages = self._weak_pass()
+        messages[6]["content"] = "old output " * 10000
+        pruned = deepcopy(messages)
+        pruned[6]["content"] = "pruned output"
+        comp._ineffective_compression_count = 1
+        before = estimate_messages_tokens_rough(messages)
+        with patch.object(comp, "_prune_old_tool_results", return_value=(pruned, 1)):
+            compressed = comp.compress(messages, current_tokens=before)
+        assert len(compressed) == len(messages)
+        assert estimate_messages_tokens_rough(compressed) < before * 0.9
+        assert comp._ineffective_compression_count == 0
+
+
+# ---------------------------------------------------------------------------
 # Test: anti-thrashing in should_compress
 # ---------------------------------------------------------------------------
 
+
 class TestAntiThrashing:
     """Directly test the should_compress anti-thrashing guard."""
-
     def test_ineffective_count_2_blocks(self):
         """_ineffective_compression_count >= 2 -> should_compress returns False."""
         comp = _make_compressor(config_context_length=96000)

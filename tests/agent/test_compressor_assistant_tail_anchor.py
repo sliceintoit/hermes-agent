@@ -387,6 +387,12 @@ class TestCompactionRollupReproduction:
                  "tool_call_id": "c1"},
             ]
         )
+        # The real summary prefix must replace substantial old text; a
+        # summary larger than the entire middle is correctly rejected.
+        for message in messages[2:14]:
+            content = message["content"]
+            assert isinstance(content, str)
+            message["content"] = content + " historical detail" * 200
         with patch.object(
             c, "_generate_summary",
             return_value=_mocked,
@@ -444,6 +450,10 @@ class TestCompactionRollupReproduction:
                 {"role": "user", "content": "follow up"},
             ]
         )
+        for message in messages[2:14]:
+            content = message["content"]
+            assert isinstance(content, str)
+            message["content"] = content + " historical detail" * 200
         with patch.object(
             c, "_generate_summary",
             return_value=_mocked,

@@ -76,12 +76,14 @@ def test_handoff_in_protected_head_populates_previous_summary_before_update():
     seen_turns = []
 
     def fake_generate_summary(turns_to_summarize, focus_topic=None):
+        # Check hydration at the point it is needed. A rejected candidate
+        # must subsequently restore the pre-attempt in-memory state.
+        assert compressor._previous_summary == old_summary
         seen_turns.extend(turns_to_summarize)
         return "new summary from resumed turns"
 
     with patch.object(compressor, "_generate_summary", side_effect=fake_generate_summary):
         compressor.compress(_messages_with_handoff(old_summary))
 
-    assert compressor._previous_summary == old_summary
     assert seen_turns
     assert all(old_summary not in str(msg.get("content", "")) for msg in seen_turns)

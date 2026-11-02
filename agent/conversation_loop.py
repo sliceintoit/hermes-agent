@@ -551,7 +551,7 @@ def run_conversation(
     # all run inside Codex). Default Hermes path is bypassed entirely.
     # See agent/transports/codex_app_server_session.py for the adapter
     # and references/codex-app-server-runtime.md for the rationale.
-    if agent.api_mode == "codex_app_server":
+    if agent.api_mode == "codex_app_server" and getattr(agent.context_compressor, "_last_compress_no_progress", False) is not True:
         return agent._run_codex_app_server_turn(
             user_message=user_message,
             original_user_message=original_user_message,
@@ -572,6 +572,9 @@ def run_conversation(
                 agent._safe_print("\n⚡ Breaking out of tool loop due to interrupt...")
             break
         
+        if getattr(agent.context_compressor, "_last_compress_no_progress", False) is True:
+            break
+
         api_call_count += 1
         agent._api_call_count = api_call_count
         agent._touch_activity(f"starting API call #{api_call_count}")
@@ -918,6 +921,8 @@ def run_conversation(
         agent._current_api_request_id = api_request_id
 
         while retry_count < max_retries:
+            if getattr(agent.context_compressor, "_last_compress_no_progress", False) is True:
+                break
             # ── Nous Portal rate limit guard ──────────────────────
             # If another session already recorded that Nous is rate-
             # limited, skip the API call entirely.  Each attempt
@@ -3501,6 +3506,9 @@ def run_conversation(
             _turn_exit_reason = "interrupted_during_api_call"
             break
 
+        if getattr(agent.context_compressor, "_last_compress_no_progress", False) is True:
+            break
+
         if _retry.restart_with_compressed_messages:
             api_call_count -= 1
             agent.iteration_budget.refund()
@@ -4454,6 +4462,19 @@ def run_conversation(
                 messages.append({"role": "assistant", "content": final_response})
                 break
     
+    if not interrupted and getattr(agent.context_compressor, "_last_compress_no_progress", False) is True:
+        # Also handle rejection on the last available iteration: otherwise
+        # finalize_turn would spend another model call on a budget summary.
+        failed = True
+        _turn_exit_reason = "compression_no_progress"
+        final_response = (
+            "Context compression made no useful progress. I stopped this turn "
+            "to avoid repeated summarization. Your conversation is preserved; "
+            "use /compress with a focus to retry."
+        )
+        messages.append({"role": "assistant", "content": final_response})
+        agent._emit_status("Compression paused: no useful progress")
+
     # Post-loop turn finalization extracted to agent/turn_finalizer.finalize_turn
     # (god-file decomposition Phase 1 step 4). Behavior-neutral: the assembled
     # result dict is returned exactly as before.

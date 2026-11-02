@@ -249,22 +249,16 @@ def _content_length_for_budget(raw_content: Any) -> int:
 
 
 def _estimate_msg_budget_tokens(msg: dict) -> int:
-    """Token estimate for one message in the tail-protection budget walks.
+    """Use request-estimator accounting for every tail/pruning budget walk.
 
-    Counts the message content plus the **full** ``tool_call`` envelope —
-    ``id``, ``type``, ``function.name`` and JSON structure — not just
-    ``function.arguments``.  Counting only the arguments string undercounted
-    assistant turns that fan out into parallel tool calls by 2-15x (a
-    4-tool-call turn measures ~73 vs ~1,090 real tokens), so the protected
-    tail overshot ``tail_token_budget`` and compression became ineffective.
-    See issue #28053.
+    This includes tool envelopes, non-opaque replay metadata and fixed image
+    costs, without counting encrypted reasoning as text or changing replay.
     """
-    content_len = _content_length_for_budget(msg.get("content") or "")
-    tokens = content_len // _CHARS_PER_TOKEN + 10  # +10 for role/key overhead
-    for tc in msg.get("tool_calls") or []:
-        if isinstance(tc, dict):
-            tokens += len(str(tc)) // _CHARS_PER_TOKEN
-    return tokens
+    tool_calls = msg.get("tool_calls") or []
+    if any(not isinstance(tc, dict) for tc in tool_calls):
+        # Keep malformed-entry tolerance without mutating the live message.
+        msg = {**msg, "tool_calls": [tc for tc in tool_calls if isinstance(tc, dict)]}
+    return estimate_messages_tokens_rough([msg])
 
 
 def _content_text_for_contains(content: Any) -> str:
@@ -637,6 +631,7 @@ class ContextCompressor(ContextEngine):
         self._last_aux_model_failure_model = None
         self._last_compression_savings_pct = 100.0
         self._ineffective_compression_count = 0
+        self._last_compress_no_progress = False
         self._summary_failure_cooldown_until = 0.0  # transient errors must not block a fresh session
         self.last_real_prompt_tokens = 0
         self.last_compression_rough_tokens = 0
@@ -821,6 +816,7 @@ class ContextCompressor(ContextEngine):
         # this flag to know "compression was attempted but aborted, freeze
         # the chat until the user manually retries via /compress".
         self._last_compress_aborted: bool = False
+        self._last_compress_no_progress: bool = False
         # When a user-configured summary model fails and we recover by
         # retrying on the main model, record the failure so gateway /
         # CLI callers can still warn the user even though compression
@@ -892,6 +888,8 @@ class ContextCompressor(ContextEngine):
         where each pass removes only 1-2 messages.
         """
         tokens = prompt_tokens if prompt_tokens is not None else self.last_prompt_tokens
+        if getattr(self, "_last_compress_no_progress", False) is True:
+            return False
         if tokens < self.threshold_tokens:
             return False
         # Anti-thrashing: back off if recent compressions were ineffective
@@ -2231,6 +2229,16 @@ This compaction should PRIORITISE preserving all information related to the focu
         self._last_aux_model_failure_error = None
         self._last_aux_model_failure_model = None
         self._last_compress_aborted = False
+        self._last_compress_no_progress = False
+        original_messages = messages
+        previous_summary = self._previous_summary
+
+        def reject_no_progress() -> List[Dict[str, Any]]:
+            self._last_compress_no_progress = True
+            self._previous_summary = previous_summary
+            self._last_summary_dropped_count = 0
+            self._last_summary_fallback_used = False
+            return original_messages
 
         # Manual /compress (force=True) bypasses the failure cooldown so the
         # user can retry immediately after an auto-compress abort.  Without
@@ -2241,14 +2249,17 @@ This compaction should PRIORITISE preserving all information related to the focu
         # Only need head + 3 tail messages minimum (token budget decides the real tail size)
         _min_for_compress = self._protect_head_size(messages) + 3 + 1
         if n_messages <= _min_for_compress:
+            self._ineffective_compression_count += 1
+            self._last_compression_savings_pct = 0.0
             if not self.quiet_mode:
                 logger.warning(
                     "Cannot compress: only %d messages (need > %d)",
                     n_messages, _min_for_compress,
                 )
-            return messages
+            return reject_no_progress()
 
-        display_tokens = current_tokens if current_tokens else self.last_prompt_tokens or estimate_messages_tokens_rough(messages)
+        original_estimate = estimate_messages_tokens_rough(messages)
+        display_tokens = current_tokens if current_tokens else self.last_prompt_tokens or original_estimate
 
         # Phase 1: Prune old tool results (cheap, no LLM call)
         messages, pruned_count = self._prune_old_tool_results(
@@ -2281,7 +2292,7 @@ This compaction should PRIORITISE preserving all information related to the focu
                     compress_start, compress_end,
                     self._ineffective_compression_count,
                 )
-            return messages
+            return reject_no_progress()
 
         turns_to_summarize = messages[compress_start:compress_end]
         # A persisted handoff summary can sit in the protected head after a
@@ -2443,8 +2454,6 @@ This compaction should PRIORITISE preserving all information related to the focu
                 _merge_summary_into_tail = False
             compressed.append(msg)
 
-        self.compression_count += 1
-
         compressed = self._sanitize_tool_pairs(compressed)
 
         # Replace image parts in all compressed messages before the newest
@@ -2456,23 +2465,39 @@ This compaction should PRIORITISE preserving all information related to the focu
         compressed = _strip_historical_media(compressed)
 
         new_estimate = estimate_messages_tokens_rough(compressed)
-        saved_estimate = display_tokens - new_estimate
+        saved_estimate = original_estimate - new_estimate
 
-        # Anti-thrashing: track compression effectiveness
-        savings_pct = (saved_estimate / display_tokens * 100) if display_tokens > 0 else 0
+        # Pressure may be provider usage or a request estimate. Effectiveness
+        # must compare the same estimator before pruning and after assembly.
+        savings_pct = (saved_estimate / original_estimate * 100) if original_estimate > 0 else 0
         self._last_compression_savings_pct = savings_pct
         if savings_pct < 10:
             self._ineffective_compression_count += 1
         else:
             self._ineffective_compression_count = 0
 
+        if saved_estimate <= 0 or self._ineffective_compression_count >= 2:
+            logger.warning(
+                "Compression rejected: no useful progress; rough_before=%d "
+                "rough_after=%d savings_pct=%.2f ineffective_passes=%d",
+                original_estimate, new_estimate, savings_pct,
+                self._ineffective_compression_count,
+            )
+            return reject_no_progress()
+
+        self.compression_count += 1
         if not self.quiet_mode:
             logger.info(
-                "Compressed: %d -> %d messages (~%d tokens saved, %.0f%%)",
+                "Compressed: %d -> %d messages (~%d tokens saved, %.0f%%; "
+                "rough_before=%d rough_after=%d pressure_tokens=%d last_provider_prompt=%d)",
                 n_messages,
                 len(compressed),
                 saved_estimate,
                 savings_pct,
+                original_estimate,
+                new_estimate,
+                display_tokens,
+                self.last_real_prompt_tokens,
             )
             logger.info("Compression #%d complete", self.compression_count)
 

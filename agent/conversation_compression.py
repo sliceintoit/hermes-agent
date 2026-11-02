@@ -462,6 +462,20 @@ def compress_context(
         _release_lock()
         raise
 
+    if getattr(agent.context_compressor, "_last_compress_no_progress", False) is True:
+        # Nothing is committed: preserve the cached prefix, history and DB
+        # identity, and let the conversation loop finalize without retrying.
+        _release_lock()
+        logger.warning("context compression rejected: session=%s no_progress=true", agent.session_id)
+        agent._emit_warning(
+            "Compression made no useful progress. The conversation is unchanged; "
+            "automatic work is paused. Use /compress with a focus to retry."
+        )
+        _existing_sp = getattr(agent, "_cached_system_prompt", None)
+        if not _existing_sp:
+            _existing_sp = agent._build_system_prompt(system_message)
+        return messages, _existing_sp
+
     # If compression aborted (aux LLM failed to produce a usable summary)
     # the compressor returns the input messages unchanged.  Surface the
     # error to the user, skip the session-rotation work entirely (no

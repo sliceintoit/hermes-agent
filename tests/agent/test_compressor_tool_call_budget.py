@@ -10,14 +10,17 @@ ineffective. The fix routes all three walks through
 ``_estimate_msg_budget_tokens``, which counts the full envelope.
 """
 
-import pytest
+from copy import deepcopy
 from unittest.mock import patch
+
+import pytest
 
 from agent.context_compressor import (
     ContextCompressor,
     _CHARS_PER_TOKEN,
     _estimate_msg_budget_tokens,
 )
+from agent.model_metadata import estimate_messages_tokens_rough
 
 
 def _assistant_with_tool_calls(n_calls: int, *, args: str = '{"path":"a"}') -> dict:
@@ -63,15 +66,48 @@ class TestToolCallEnvelopeEstimate:
         five = _estimate_msg_budget_tokens(_assistant_with_tool_calls(5))
         assert five > one * 3
 
-    def test_no_tool_calls_matches_content_estimate(self):
+    def test_no_tool_calls_matches_shared_message_estimate(self):
         msg = {"role": "user", "content": "x" * 400}
-        # Plain message: content//4 + 10 overhead, behavior unchanged.
-        assert _estimate_msg_budget_tokens(msg) == 400 // _CHARS_PER_TOKEN + 10
+        assert _estimate_msg_budget_tokens(msg) == estimate_messages_tokens_rough([msg])
 
     def test_non_dict_tool_calls_do_not_crash(self):
         msg = {"role": "assistant", "content": "hi", "tool_calls": ["weird", None]}
-        # Non-dict entries are ignored (as before) without raising.
-        assert _estimate_msg_budget_tokens(msg) == len("hi") // _CHARS_PER_TOKEN + 10
+        clean = {**msg, "tool_calls": []}
+        assert _estimate_msg_budget_tokens(msg) == _estimate_msg_budget_tokens(clean)
+
+
+class TestSharedMessageBudget:
+    def test_counts_nonopaque_reasoning(self):
+        msg = {"role": "assistant", "content": "Working", "reasoning_content": "reasoning " * 4000}
+        assert _estimate_msg_budget_tokens(msg) == estimate_messages_tokens_rough([msg])
+
+    def test_counts_native_replay_text_without_mutating_it(self):
+        msg = {
+            "role": "assistant", "content": "Working",
+            "codex_message_items": [{"type": "message", "content": [{"type": "output_text", "text": "detail " * 2000}]}],
+        }
+        original = deepcopy(msg)
+        assert _estimate_msg_budget_tokens(msg) == estimate_messages_tokens_rough([msg])
+        assert msg == original
+
+    def test_ciphertext_growth_does_not_increase_budget(self):
+        msg = {"role": "assistant", "content": "Working", "codex_reasoning_items": [
+            {"id": "r1", "type": "reasoning", "encrypted_content": "opaque"},
+        ]}
+        larger = deepcopy(msg)
+        larger["codex_reasoning_items"][0]["encrypted_content"] *= 10000
+        original = deepcopy(larger)
+        assert _estimate_msg_budget_tokens(msg) == _estimate_msg_budget_tokens(larger)
+        assert larger == original
+
+    def test_image_budget_uses_shared_fixed_cost_not_base64_length(self):
+        msg = {"role": "user", "content": [
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAA"}},
+        ]}
+        larger = deepcopy(msg)
+        larger["content"][0]["image_url"]["url"] += "A" * 100000
+        assert _estimate_msg_budget_tokens(msg) == estimate_messages_tokens_rough([msg])
+        assert _estimate_msg_budget_tokens(msg) == _estimate_msg_budget_tokens(larger)
 
 
 @pytest.fixture()
@@ -105,3 +141,17 @@ class TestTailCutAccountsForToolCalls:
         # reaches the ceiling and would protect the entire transcript.
         assert protected < len(heavy)
         assert 3 <= protected <= 12
+
+    def test_metadata_heavy_tail_respects_shared_budget(self, compressor):
+        messages = [{"role": "system", "content": "sys"}, {"role": "user", "content": "start"}]
+        messages.extend({"role": "assistant", "content": "status " * 100,
+                         "reasoning_content": "trace " * 800} for _ in range(100))
+        messages.extend([{"role": "user", "content": "continue"},
+                         {"role": "assistant", "content": "latest reply"}])
+        original = deepcopy(messages)
+        budget = 8000
+        cut = compressor._find_tail_cut_by_tokens(messages, head_end=2, token_budget=budget)
+        retained_cost = sum(estimate_messages_tokens_rough([msg]) for msg in messages[cut:])
+        assert retained_cost <= int(budget * 1.5)
+        assert messages[-2:] == original[-2:]
+        assert messages == original
