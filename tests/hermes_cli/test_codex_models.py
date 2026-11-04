@@ -113,6 +113,29 @@ def test_fetch_from_api_keeps_supported_in_api_false_models(monkeypatch):
     assert "gpt-5-internal" not in models
 
 
+def test_live_catalog_avoids_brotli_and_decodes_gzip(monkeypatch):
+    """Exercise real HTTPX decoding, not a pre-decoded fake JSON response."""
+    import gzip
+    import httpx
+    from hermes_cli import codex_models
+
+    def serve(request):
+        assert request.headers["authorization"] == "Bearer catalog-test-token"
+        assert request.headers["accept-encoding"] == "gzip, deflate"
+        payload = {"models": [{"slug": "catalog-current-model", "priority": 0}]}
+        return httpx.Response(
+            200,
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json"},
+            content=gzip.compress(json.dumps(payload).encode()),
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(serve)) as client:
+        monkeypatch.setattr(httpx, "get", client.get)
+        assert codex_models.get_codex_model_ids("catalog-test-token") == [
+            "catalog-current-model"
+        ]
+
+
 def test_model_command_uses_runtime_access_token_for_codex_list(monkeypatch):
     from hermes_cli.main import _model_flow_openai_codex
 

@@ -85,7 +85,12 @@ def _fetch_models_from_api(access_token: str) -> List[str]:
         import httpx
         resp = httpx.get(
             "https://chatgpt.com/backend-api/codex/models?client_version=1.0.0",
-            headers={"Authorization": f"Bearer {access_token}"},
+            # Avoid optional Brotli decoders: some versions fail on the live
+            # catalog response, silently forcing both pickers onto old defaults.
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Accept-Encoding": "gzip, deflate",
+            },
             timeout=10,
         )
         if resp.status_code != 200:
