@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import acp
+acp = pytest.importorskip("acp", reason="Optional ACP package not installed")
 from acp.schema import (
     EnvVariable,
     HttpHeader,

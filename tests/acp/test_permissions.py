@@ -5,6 +5,10 @@ import inspect
 from concurrent.futures import Future
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
+pytest.importorskip("acp", reason="Optional ACP package not installed")
+
 from acp.schema import (
     AllowedOutcome,
     DeniedOutcome,

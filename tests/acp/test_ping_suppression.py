@@ -16,6 +16,8 @@ from io import StringIO
 
 import pytest
 
+pytest.importorskip("acp", reason="Optional ACP package not installed")
+
 from acp.exceptions import RequestError
 
 from acp_adapter.entry import _BenignProbeMethodFilter

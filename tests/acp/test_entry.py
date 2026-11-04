@@ -2,8 +2,9 @@
 
 import sys
 
-import acp
 import pytest
+
+acp = pytest.importorskip("acp", reason="Optional ACP package not installed")
 
 from acp_adapter import entry
 
