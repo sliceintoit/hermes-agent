@@ -411,13 +411,47 @@ def _compute_tool_definitions(
     # other toolset.
 
     # Ask the registry for schemas (only returns tools whose check_fn passes)
-    filtered_tools = registry.get_definitions(tools_to_include, quiet=quiet_mode)
+    filtered_tools = list(registry.get_definitions(tools_to_include, quiet=quiet_mode))
 
     # The set of tool names that actually passed check_fn filtering.
     # Use this (not tools_to_include) for any downstream schema that references
     # other tools by name — otherwise the model sees tools mentioned in
     # descriptions that don't actually exist, and hallucinates calls to them.
     available_tool_names = {t["function"]["name"] for t in filtered_tools}
+
+    # Cross-tool advice belongs to the resolved session scope, never the
+    # shared registry schema. File-tool check_fn filtering has already run.
+    if "terminal" in available_tool_names:
+        file_advice = {
+            "read_file": "Do NOT use cat/head/tail to read files — use read_file instead.",
+            "search_files": (
+                "Do NOT use grep/rg/find to search — use search_files instead.\n"
+                "Do NOT use ls to list directories — use search_files(target='files') instead."
+            ),
+            "patch": "Do NOT use sed/awk to edit files — use patch instead.",
+            "write_file": "Do NOT use echo/cat heredoc to create files — use write_file instead.",
+        }
+        advice = [text for name, text in file_advice.items() if name in available_tool_names]
+        if file_advice.keys() <= available_tool_names:
+            advice.append(
+                "Reserve terminal for: builds, installs, git, processes, scripts, "
+                "network, package managers, and anything that needs a shell."
+            )
+        else:
+            advice.append(
+                "Use shell commands or scripts for file inspection and edits "
+                "when the corresponding dedicated tool is unavailable. "
+                "Do not search for tools outside this session's scope."
+            )
+        for i, td in enumerate(filtered_tools):
+            if td["function"]["name"] == "terminal":
+                desc = td["function"].get("description", "")
+                intro, _, rest = desc.partition("\n\n")
+                desc = intro + "\n\n" + "\n".join(advice) + "\n" + rest
+                filtered_tools[i] = {
+                    **td, "function": {**td["function"], "description": desc},
+                }
+                break
 
     # Rebuild execute_code schema to only list sandbox tools that are actually
     # available.  Without this, the model sees "web_search is available in
