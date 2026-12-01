@@ -2976,7 +2976,11 @@ function runRenderTitleJob(rawUrl) {
       return finish('')
     }
 
-    const readTitle = () => window?.webContents?.getTitle?.() || ''
+    // A destroyed BrowserWindow wrapper is non-null, and merely accessing
+    // .webContents on it throws "Object has been destroyed" (uncaught from
+    // the grace/hard timers when teardown races an in-flight title fetch).
+    const readTitle = () =>
+      window && !window.isDestroyed() ? window.webContents?.getTitle?.() || '' : ''
     const scheduleGrace = () => {
       if (graceTimer) clearTimeout(graceTimer)
       graceTimer = setTimeout(() => finish(readTitle()), RENDER_TITLE_GRACE_MS)
