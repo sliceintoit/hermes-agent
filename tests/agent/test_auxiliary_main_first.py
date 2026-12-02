@@ -498,3 +498,107 @@ def test_aggregator_providers_constant_removed():
         "treating aggregators specially. If you re-added it, the main-first "
         "policy may have regressed."
     )
+
+
+# ── Vision auto-detect log must name the served model ──────────────────────
+
+
+class TestVisionAutoDetectLogsServedModel:
+    """When the user pins auxiliary.vision.model, the INFO line must show it.
+
+    Before the fix, the auto-detect lines ordered the provider-recommended
+    default ahead of the resolved model, so a pinned aux vision model looked
+    ignored in agent.log even though it was served — sending debuggers down a
+    false "config didn't apply" path.
+    """
+
+    PINNED = "qwen/qwen3-vl-235b-a22b-instruct"
+    RECOMMENDED = "stepfun/step-3.7-flash:free"
+
+    @staticmethod
+    def _detect_lines(caplog):
+        return [
+            r.getMessage()
+            for r in caplog.records
+            if "Vision auto-detect" in r.getMessage()
+        ]
+
+    def test_nous_branch_logs_pinned_model(self, caplog):
+        import logging
+
+        with patch(
+            "agent.auxiliary_client._read_main_provider", return_value="nous",
+        ), patch(
+            "agent.auxiliary_client._read_main_model",
+            return_value="qwen/qwen3.8-flash",
+        ), patch(
+            "agent.auxiliary_client._resolve_task_provider_model",
+            return_value=("auto", self.PINNED, None, None, None),
+        ), patch(
+            "agent.auxiliary_client._resolve_strict_vision_backend",
+            return_value=(MagicMock(), self.RECOMMENDED),
+        ), caplog.at_level(logging.INFO, logger="agent.auxiliary_client"):
+            from agent.auxiliary_client import resolve_vision_provider_client
+
+            provider, client, model = resolve_vision_provider_client()
+
+        assert model == self.PINNED  # _finalize prefers the explicit pin
+        lines = self._detect_lines(caplog)
+        assert lines, "expected a Vision auto-detect INFO line"
+        assert self.PINNED in lines[0], lines[0]
+        assert self.RECOMMENDED not in lines[0], lines[0]
+
+    def test_rpc_branch_logs_pinned_model(self, caplog, monkeypatch):
+        import logging
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+        with patch(
+            "agent.auxiliary_client._read_main_provider", return_value="openrouter",
+        ), patch(
+            "agent.auxiliary_client._read_main_model",
+            return_value="anthropic/claude-sonnet-4.6",
+        ), patch(
+            "agent.auxiliary_client._main_model_supports_vision", return_value=True,
+        ), patch(
+            "agent.auxiliary_client._resolve_task_provider_model",
+            return_value=("auto", self.PINNED, None, None, None),
+        ), patch(
+            "agent.auxiliary_client.resolve_provider_client",
+        ) as mock_rpc, caplog.at_level(
+            logging.INFO, logger="agent.auxiliary_client"
+        ):
+            mock_rpc.return_value = (MagicMock(), "anthropic/claude-sonnet-4.6")
+            from agent.auxiliary_client import resolve_vision_provider_client
+
+            provider, client, model = resolve_vision_provider_client()
+
+        assert provider == "openrouter"
+        assert model == self.PINNED
+        lines = self._detect_lines(caplog)
+        assert lines, "expected a Vision auto-detect INFO line"
+        assert self.PINNED in lines[0], lines[0]
+
+    def test_unpinned_nous_branch_still_logs_default(self, caplog):
+        """No explicit model → unchanged behavior: the recommended default is
+        both served and logged."""
+        import logging
+
+        with patch(
+            "agent.auxiliary_client._read_main_provider", return_value="nous",
+        ), patch(
+            "agent.auxiliary_client._read_main_model",
+            return_value="qwen/qwen3.8-flash",
+        ), patch(
+            "agent.auxiliary_client._resolve_task_provider_model",
+            return_value=("auto", None, None, None, None),
+        ), patch(
+            "agent.auxiliary_client._resolve_strict_vision_backend",
+            return_value=(MagicMock(), self.RECOMMENDED),
+        ), caplog.at_level(logging.INFO, logger="agent.auxiliary_client"):
+            from agent.auxiliary_client import resolve_vision_provider_client
+
+            provider, client, model = resolve_vision_provider_client()
+
+        assert model == self.RECOMMENDED
+        lines = self._detect_lines(caplog)
+        assert lines and self.RECOMMENDED in lines[0], lines

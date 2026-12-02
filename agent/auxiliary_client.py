@@ -4516,9 +4516,13 @@ def resolve_vision_provider_client(
                     main_provider, vision_model
                 )
                 if sync_client is not None:
+                    # Log the model that _finalize() will actually return:
+                    # an explicit auxiliary.vision.model (resolved_model) wins
+                    # over the provider-recommended default. Logging the
+                    # default first makes pinned models look ignored.
                     logger.info(
                         "Vision auto-detect: using main provider %s (%s)",
-                        main_provider, default_model or resolved_model or main_model,
+                        main_provider, resolved_model or default_model or main_model,
                     )
                     return _finalize(main_provider, sync_client, default_model)
             elif main_provider in _PROVIDERS_WITHOUT_VISION:
@@ -4557,9 +4561,11 @@ def resolve_vision_provider_client(
                     api_mode=resolved_api_mode,
                     is_vision=True)
                 if rpc_client is not None:
+                    # Same invariant as the Nous branch: the log must show the
+                    # model _finalize() returns (resolved_model pinned first).
                     logger.info(
                         "Vision auto-detect: using main provider %s (%s)",
-                        main_provider, rpc_model or vision_model,
+                        main_provider, resolved_model or rpc_model or vision_model,
                     )
                     return _finalize(
                         main_provider, rpc_client, rpc_model or vision_model)
