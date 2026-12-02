@@ -6248,7 +6248,7 @@ def _event_profile_matches_session(session: dict, evt: dict) -> bool:
 
 
 def _session_owns_notification_event(sid: str, session: dict, evt: dict) -> bool:
-    """True only when this live session provably owns an async completion."""
+    """True only when this live session provably owns the notification."""
     if session.get("_finalized") or not _event_profile_matches_session(session, evt):
         return False
 
@@ -6307,22 +6307,30 @@ def _notification_event_belongs_elsewhere(
         # Conversation payloads fail closed if ownership cannot be checked.
         return evt.get("type") == "async_delegation"
 
-    if evt.get("type") == "async_delegation":
-        return any(
-            other_sid != sid
-            and other_session is not session
-            and _session_owns_notification_event(other_sid, other_session, evt)
-            for other_sid, other_session in snapshot
-        )
-
-    evt_key = str(evt.get("session_key") or "")
-    if not evt_key or evt_key == str(session.get("session_key") or ""):
-        return False
     return any(
-        other_session is not session
-        and str(other_session.get("session_key") or "") == evt_key
-        for _, other_session in snapshot
+        other_sid != sid
+        and other_session is not session
+        and _session_owns_notification_event(other_sid, other_session, evt)
+        for other_sid, other_session in snapshot
     )
+
+
+def _notification_event_route(sid: str, session: dict, evt: dict) -> str:
+    """Decide whether to deliver, defer to a live owner, or drop an orphan."""
+    if _session_owns_notification_event(sid, session, evt):
+        return "deliver"
+    if (
+        evt.get("type") != "async_delegation"
+        and not any(evt.get(key) for key in (
+            "session_key", "origin_ui_session_id", "origin_profile", "origin_hermes_home"
+        ))
+    ):
+        # Keep deliberately unaddressed system notices working as before.
+        return "drop" if session.get("_finalized") else "deliver"
+    if _notification_event_belongs_elsewhere(sid, session, evt):
+        return "defer"
+    # Never inject addressed output into an unrelated session as a fallback.
+    return "drop"
 
 
 def _notification_event_dedup_key(evt: dict) -> tuple:
@@ -6371,10 +6379,8 @@ def _notification_poller_loop(
     status.update (kind=process) for user visibility, then chains an
     agent turn via _run_prompt_submit if the session is idle.
 
-    NOTE: The completion_queue is global (one per process). If multiple
-    TUI sessions coexist, whichever poller wakes first grabs the event,
-    even if the process was started by a different session. This matches
-    CLI/gateway behavior (single session per process).
+    The queue is shared across sessions; a poller may dequeue another
+    session's event, but must leave it for the owner to deliver.
     """
     from tools.process_registry import process_registry, format_process_notification
 
@@ -6390,16 +6396,12 @@ def _notification_poller_loop(
         # process started in session A would surface its completion in whichever
         # session's poller happened to wake first (Ben's "reported in a
         # different session" bug). Leave foreign events for their owner.
-        if _notification_event_belongs_elsewhere(sid, session, evt):
+        route = _notification_event_route(sid, session, evt)
+        if route == "defer":
             process_registry.completion_queue.put(evt)
             time.sleep(0.1)
             continue
-        if (
-            evt.get("type") == "async_delegation"
-            and not _session_owns_notification_event(sid, session, evt)
-        ):
-            # An orphaned or foreign conversation payload must not be adopted
-            # by whichever idle poller happened to dequeue it.
+        if route != "deliver":
             continue
 
         _evt_sid = evt.get("session_id", "")
@@ -6447,13 +6449,11 @@ def _notification_poller_loop(
             evt = process_registry.completion_queue.get_nowait()
         except Exception:
             break
-        if _notification_event_belongs_elsewhere(sid, session, evt):
+        route = _notification_event_route(sid, session, evt)
+        if route == "defer":
             deferred.append(evt)
             continue
-        if (
-            evt.get("type") == "async_delegation"
-            and not _session_owns_notification_event(sid, session, evt)
-        ):
+        if route != "deliver":
             continue
         _evt_sid = evt.get("session_id", "")
         if evt.get("type") == "completion" and process_registry.is_completion_consumed(_evt_sid):
@@ -6913,10 +6913,19 @@ def _run_prompt_submit(rid, sid: str, session: dict, text: Any) -> None:
         try:
             from tools.process_registry import process_registry
 
-            for _evt, synth in process_registry.drain_notifications():
+            pending = process_registry.drain_notifications()
+            for index, (_evt, synth) in enumerate(pending):
+                route = _notification_event_route(sid, session, _evt)
+                if route == "defer":
+                    process_registry.completion_queue.put(_evt)
+                if route != "deliver":
+                    continue
                 with session["history_lock"]:
                     if session.get("running"):
-                        process_registry.completion_queue.put(_evt)
+                        # The shared drain already popped the whole batch.
+                        # Return the remainder, not just the first busy event.
+                        for queued, _ in pending[index:]:
+                            process_registry.completion_queue.put(queued)
                         break
                     session["running"] = True
                 try:

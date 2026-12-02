@@ -6970,6 +6970,77 @@ def test_config_show_displays_nested_max_turns(monkeypatch):
     assert ["Max Turns", "120"] in agent_rows
 
 
+@pytest.mark.parametrize("event_type", ["completion", "async_delegation"])
+def test_turn_end_drain_preserves_session_ownership(monkeypatch, event_type):
+    """An unrelated turn must not adopt a queued completion, even if its owner closed."""
+    from queue import Queue
+
+    from tools.process_registry import process_registry
+
+    turns = []
+
+    class Agent:
+        def __init__(self, key):
+            self.key = key
+
+        def run_conversation(self, prompt, **kwargs):
+            turns.append((self.key, prompt))
+            return {"final_response": "ok", "messages": []}
+
+    class ImmediateThread:
+        def __init__(self, target, daemon):
+            self.target = target
+
+        def start(self):
+            self.target()
+
+    unrelated = _session(session_key="unrelated", agent=Agent("unrelated"), running=True)
+    owner = _session(session_key="owner", agent=Agent("owner"))
+    monkeypatch.setattr(server, "_sessions", {"unrelated-tab": unrelated, "owner-tab": owner})
+    monkeypatch.setattr(server, "_get_db", lambda: None)
+    monkeypatch.setattr(server.threading, "Thread", ImmediateThread)
+    monkeypatch.setattr(server, "_emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr(server, "make_stream_renderer", lambda cols: None)
+    monkeypatch.setattr(server, "render_message", lambda raw, cols: None)
+    monkeypatch.setattr(server, "_voice_tts_enabled", lambda: False)
+    monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *args: None)
+    events = Queue()
+    monkeypatch.setattr(process_registry, "completion_queue", events)
+
+    def event(key):
+        return {
+            "type": event_type,
+            "session_key": key,
+            "session_id": f"proc_{key}",
+            "delegation_id": f"deleg_{key}",
+            "exit_code": 0,
+            "summary": f"result for {key}",
+        }
+
+    foreign = event("owner")
+    if event_type == "async_delegation":
+        # A stamped UI return address wins over a stale conversation key.
+        foreign.update(origin_ui_session_id="owner-tab", session_key="unrelated")
+    for item in (foreign, event("closed"), event("unrelated")):
+        events.put(item)
+
+    server._run_prompt_submit("r1", "unrelated-tab", unrelated, "finish unrelated turn")
+    assert len(turns) == 2
+    assert turns[0] == ("unrelated", "finish unrelated turn")
+    assert turns[1][0] == "unrelated"
+    assert f"{'proc' if event_type == 'completion' else 'deleg'}_unrelated" in turns[1][1]
+    assert list(events.queue) == [foreign]
+
+    # The owner's next turn still receives the very same event, exactly once.
+    owner["running"] = True
+    server._run_prompt_submit("r2", "owner-tab", owner, "finish owner turn")
+    assert len(turns) == 4
+    assert turns[2] == ("owner", "finish owner turn")
+    assert turns[3][0] == "owner"
+    assert f"{'proc' if event_type == 'completion' else 'deleg'}_owner" in turns[3][1]
+    assert events.empty()
+
+
 def test_notification_poller_delivers_completion(monkeypatch):
     """Poller picks up completion events and triggers agent turns."""
     from tools.process_registry import process_registry
