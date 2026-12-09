@@ -922,6 +922,18 @@ $ hermes model
 
 Select a task, pick a provider (OAuth flows open a browser; API-key providers prompt), pick a model. The change persists to `auxiliary.<task>.*` in `config.yaml`. Same machinery as the main-model picker — no extra syntax to learn.
 
+To pin auxiliary vision without sending images to a fallback provider when the configured route fails, set both the provider and model and disable fallback:
+
+```yaml
+auxiliary:
+  vision:
+    provider: nous
+    model: qwen/qwen3-vl-235b-a22b-instruct
+    allow_fallback: false
+```
+
+This affects auxiliary image and screenshot analysis, not the main chat model. It does not change explicitly selected native image handling.
+
 ### Video Tutorial
 
 <div style={{position: 'relative', width: '100%', aspectRatio: '16 / 9', marginBottom: '1.5rem'}}>

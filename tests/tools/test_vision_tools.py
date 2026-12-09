@@ -510,6 +510,15 @@ class TestVisionRequirements:
         result = check_vision_requirements()
         assert isinstance(result, bool)
 
+    def test_requirements_do_not_probe_other_providers_when_fallback_disabled(self, monkeypatch):
+        from agent import auxiliary_client as aux
+
+        monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {"allow_fallback": False})
+        resolver = MagicMock(return_value=("nous", None, None))
+        monkeypatch.setattr(aux, "resolve_vision_provider_client", resolver)
+        assert not check_vision_requirements()
+        resolver.assert_called_once_with()
+
     def test_check_requirements_accepts_codex_auth(self, monkeypatch, tmp_path):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         (tmp_path / "auth.json").write_text(

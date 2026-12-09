@@ -1420,9 +1420,13 @@ def get_curated_nous_model_ids() -> list[str]:
         remote = get_curated_nous_models()
     except Exception:
         remote = None
-    if remote:
-        return list(remote)
-    return list(_PROVIDER_MODELS.get("nous", []))
+    model_ids = list(remote or _PROVIDER_MODELS.get("nous", []))
+    # Fork-local addition: keep existing entries in relative order. Put this
+    # verified model first so Desktop's first-50 picker cap cannot hide it.
+    # Apply after remote lookup so catalog refreshes cannot remove it.
+    local_model = "nvidia/nemotron-3.5-super-vl"
+    model_ids = [local_model] + [m for m in model_ids if m != local_model]
+    return model_ids
 
 
 # ---------------------------------------------------------------------------

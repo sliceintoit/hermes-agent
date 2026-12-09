@@ -4398,6 +4398,11 @@ def _normalize_vision_provider(provider: Optional[str]) -> str:
     return _normalize_aux_provider(provider)
 
 
+def vision_fallback_enabled() -> bool:
+    """Whether failed auxiliary vision calls may switch routes."""
+    return _get_auxiliary_task_config("vision").get("allow_fallback") is not False
+
+
 def _resolve_strict_vision_backend(
     provider: str,
     model: Optional[str] = None,
@@ -5437,6 +5442,7 @@ def call_llm(
     effective_extra_body = _get_task_extra_body(task)
     effective_extra_body.update(extra_body or {})
 
+    allow_fallback = task != "vision" or vision_fallback_enabled()
     if task == "vision":
         effective_provider, client, final_model = resolve_vision_provider_client(
             provider=resolved_provider if resolved_provider != "auto" else provider,
@@ -5445,7 +5451,7 @@ def call_llm(
             api_key=resolved_api_key or api_key,
             async_mode=False,
         )
-        if client is None and resolved_provider != "auto" and not resolved_base_url:
+        if client is None and allow_fallback and resolved_provider != "auto" and not resolved_base_url:
             logger.warning(
                 "Vision provider %s unavailable, falling back to auto vision backends",
                 resolved_provider,
@@ -5456,9 +5462,10 @@ def call_llm(
                 async_mode=False,
             )
         if client is None:
+            fallback_note = " Vision fallback is disabled." if not allow_fallback else ""
             raise RuntimeError(
-                f"No LLM provider configured for task={task} provider={resolved_provider}. "
-                f"Run: hermes setup"
+                f"No LLM provider configured for task={task} provider={resolved_provider}."
+                f"{fallback_note} Run: hermes setup"
             )
         resolved_provider = effective_provider or resolved_provider
     else:
@@ -5629,7 +5636,7 @@ def call_llm(
             resolved_provider == "nous"
             or base_url_host_matches(_base_info, "inference-api.nousresearch.com")
         )
-        if _is_model_not_found_error(first_err) and _heal_is_nous:
+        if (allow_fallback or not resolved_model) and _heal_is_nous and _is_model_not_found_error(first_err):
             healed_model = _refresh_nous_recommended_model(
                 vision=(task == "vision"), stale_model=kwargs.get("model"))
             if healed_model and healed_model != kwargs.get("model"):
@@ -5816,7 +5823,7 @@ def call_llm(
         # Capacity errors bypass the explicit-provider gate: the provider
         # literally cannot serve this request regardless of user intent.
         is_capacity_error = _is_payment_error(first_err) or _is_connection_error(first_err)
-        if should_fallback and (is_auto or is_capacity_error):
+        if allow_fallback and should_fallback and (is_auto or is_capacity_error):
             if _is_payment_error(first_err):
                 reason = "payment error"
                 # Resolve the actual provider label (resolved_provider may be
@@ -5966,6 +5973,7 @@ async def async_call_llm(
     effective_extra_body = _get_task_extra_body(task)
     effective_extra_body.update(extra_body or {})
 
+    allow_fallback = task != "vision" or vision_fallback_enabled()
     if task == "vision":
         effective_provider, client, final_model = resolve_vision_provider_client(
             provider=resolved_provider if resolved_provider != "auto" else provider,
@@ -5974,7 +5982,7 @@ async def async_call_llm(
             api_key=resolved_api_key or api_key,
             async_mode=True,
         )
-        if client is None and resolved_provider != "auto" and not resolved_base_url:
+        if client is None and allow_fallback and resolved_provider != "auto" and not resolved_base_url:
             logger.warning(
                 "Vision provider %s unavailable, falling back to auto vision backends",
                 resolved_provider,
@@ -5985,9 +5993,10 @@ async def async_call_llm(
                 async_mode=True,
             )
         if client is None:
+            fallback_note = " Vision fallback is disabled." if not allow_fallback else ""
             raise RuntimeError(
-                f"No LLM provider configured for task={task} provider={resolved_provider}. "
-                f"Run: hermes setup"
+                f"No LLM provider configured for task={task} provider={resolved_provider}."
+                f"{fallback_note} Run: hermes setup"
             )
         resolved_provider = effective_provider or resolved_provider
     else:
@@ -6128,7 +6137,7 @@ async def async_call_llm(
             resolved_provider == "nous"
             or base_url_host_matches(_client_base, "inference-api.nousresearch.com")
         )
-        if _is_model_not_found_error(first_err) and _heal_is_nous:
+        if (allow_fallback or not resolved_model) and _heal_is_nous and _is_model_not_found_error(first_err):
             healed_model = _refresh_nous_recommended_model(
                 vision=(task == "vision"), stale_model=kwargs.get("model"))
             if healed_model and healed_model != kwargs.get("model"):
@@ -6281,7 +6290,7 @@ async def async_call_llm(
         # See #26803: daily token quota must fall back like a 402 credit error.
         is_auto = resolved_provider in {"auto", "", None}
         is_capacity_error = _is_payment_error(first_err) or _is_connection_error(first_err)
-        if should_fallback and (is_auto or is_capacity_error):
+        if allow_fallback and should_fallback and (is_auto or is_capacity_error):
             if _is_payment_error(first_err):
                 reason = "payment error"
                 _mark_provider_unhealthy(

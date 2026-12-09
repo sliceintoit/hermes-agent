@@ -2278,6 +2278,41 @@ class TestTransientTransportRetry:
         asyncio.run(run())
 
 
+@pytest.mark.parametrize("async_mode", [False, True])
+@pytest.mark.parametrize("failure", ["unavailable", "timeout", "model_not_found"])
+def test_pinned_vision_route_does_not_fall_back(monkeypatch, async_mode, failure):
+    import asyncio
+    from agent import auxiliary_client as aux
+
+    model = "qwen/qwen3-vl-235b-a22b-instruct"
+    monkeypatch.setattr(aux, "_get_auxiliary_task_config", lambda task: {
+        "provider": "nous", "model": model, "allow_fallback": False,
+    } if task == "vision" else {})
+    client = MagicMock(base_url="https://inference-api.nousresearch.com/v1/")
+    err = TimeoutError("request exceeded 120s total timeout")
+    if failure == "model_not_found":
+        err = RuntimeError("model not found")
+        monkeypatch.setattr(aux, "_is_model_not_found_error", lambda error: error is err)
+    mock_class = AsyncMock if async_mode else MagicMock
+    client.chat.completions.create = mock_class(side_effect=err)
+    resolver = MagicMock(return_value=("nous", None, None) if failure == "unavailable"
+                         else ("nous", client, model))
+    monkeypatch.setattr(aux, "resolve_vision_provider_client", resolver)
+    for name in ("_try_configured_fallback_chain", "_try_main_agent_model_fallback",
+                 "_refresh_nous_recommended_model"):
+        monkeypatch.setattr(aux, name, MagicMock(side_effect=AssertionError(name)))
+
+    expected = (RuntimeError, "provider=nous.*fallback is disabled") if failure == "unavailable" else (type(err), str(err))
+    kwargs = {"task": "vision", "messages": [{"role": "user", "content": "describe image"}]}
+    with pytest.raises(expected[0], match=expected[1]):
+        if async_mode:
+            asyncio.run(aux.async_call_llm(**kwargs))
+        else:
+            aux.call_llm(**kwargs)
+    resolver.assert_called_once_with(provider="nous", model=model, base_url=None,
+                                     api_key=None, async_mode=async_mode)
+
+
 class TestIsConnectionError:
     """Tests for _is_connection_error detection."""
 

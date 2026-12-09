@@ -1086,19 +1086,22 @@ def check_vision_requirements() -> bool:
 
     Mirrors the fallback chain that ``call_llm(task="vision")`` actually uses
     at runtime: first the explicit ``auxiliary.vision.provider`` (if any),
-    and if that fails, the auto chain (main provider → openrouter → nous).
+    and if that fails and fallback is enabled, the auto chain
+    (main provider → openrouter → nous).
     Without the auto-fallback step the tool would disappear from the model's
     tool list whenever the explicit provider name was unresolvable, even
     when the auto chain would have served the request (issue #31179).
     """
     try:
-        from agent.auxiliary_client import resolve_vision_provider_client
+        from agent.auxiliary_client import resolve_vision_provider_client, vision_fallback_enabled
     except ImportError:
         return False
     try:
         _provider, client, _model = resolve_vision_provider_client()
         if client is not None:
             return True
+        if not vision_fallback_enabled():
+            return False
         # Same fallback to "auto" that call_llm performs when the configured
         # provider can't be resolved.
         _provider, client, _model = resolve_vision_provider_client(provider="auto")

@@ -1278,6 +1278,7 @@ DEFAULT_CONFIG = {
             "timeout": 120,        # seconds — LLM API call timeout; vision payloads need generous timeout
             "extra_body": {},      # OpenAI-compatible provider-specific request fields
             "download_timeout": 30,  # seconds — image HTTP download timeout; increase for slow connections
+            "allow_fallback": True,  # false: don't switch providers or a pinned model after failure
         },
         "web_extract": {
             "provider": "auto",
