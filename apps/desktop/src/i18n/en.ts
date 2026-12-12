@@ -1532,6 +1532,9 @@ export const en: Translations = {
       search: 'Search models',
       noModels: 'No models found',
       editModels: 'Edit Models…',
+      refreshModels: 'Refresh models',
+      refreshingModels: 'Refreshing models…',
+      refreshFailed: 'Could not refresh models. Try again.',
       fast: 'Fast',
       medium: 'Med'
     },

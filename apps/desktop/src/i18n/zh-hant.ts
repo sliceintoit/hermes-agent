@@ -1606,6 +1606,9 @@ export const zhHant = defineLocale({
       search: '搜尋模型',
       noModels: '找不到模型',
       editModels: '編輯模型…',
+      refreshModels: '重新整理模型',
+      refreshingModels: '正在重新整理模型…',
+      refreshFailed: '無法重新整理模型，請再試一次。',
       fast: '快速',
       medium: '中'
     },

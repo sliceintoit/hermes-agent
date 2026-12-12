@@ -1174,6 +1174,9 @@ export interface Translations {
       search: string
       noModels: string
       editModels: string
+      refreshModels: string
+      refreshingModels: string
+      refreshFailed: string
       fast: string
       medium: string
     }

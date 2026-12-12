@@ -9733,9 +9733,8 @@ def _(rid, params: dict) -> dict:
         # CANONICAL_PROVIDERS declaration order. include_unconfigured=True
         # so the picker can show the full provider universe (with the
         # setup-hint warning attached) instead of only authed rows.
-        # Curated model lists are preserved — list_authenticated_providers
-        # populates `models` from the curated catalog, not provider_model_ids
-        # (which would pull non-agentic models like TTS/embeddings/etc.).
+        # Desktop filters the full catalog locally; other callers keep their
+        # curated default unless they opt in.
         payload = build_models_payload(
             ctx,
             include_unconfigured=True,
@@ -9743,7 +9742,8 @@ def _(rid, params: dict) -> dict:
             canonical_order=True,
             pricing=True,
             capabilities=True,
-            max_models=50,
+            max_models=None if params.get("full_catalog") is True else 50,
+            refresh_models=params.get("refresh") is True,
         )
         return _ok(rid, payload)
     except Exception as e:

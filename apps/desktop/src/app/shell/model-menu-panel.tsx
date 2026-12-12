@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createContext, useContext, useMemo, useState } from 'react'
 
 import { Codicon } from '@/components/ui/codicon'
@@ -62,6 +62,9 @@ export function ModelMenuPanel({ gateway, onSelectModel, requestGateway }: Model
   const copy = t.shell.modelMenu
   const closeMenu = useContext(ModelMenuCloseContext)
   const [search, setSearch] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+  const [refreshError, setRefreshError] = useState(false)
+  const queryClient = useQueryClient()
   // Reactive session state is read from the stores here (not drilled in), so
   // toggling effort/fast/model re-renders this panel in place without forcing
   // the parent to rebuild the menu content (which would close the dropdown).
@@ -73,16 +76,32 @@ export function ModelMenuPanel({ gateway, onSelectModel, requestGateway }: Model
   const modelPresets = useStore($modelPresets)
   const visibleModels = useStore($visibleModels)
 
-  const modelOptions = useQuery({
-    queryKey: ['model-options', activeSessionId || 'global'],
-    queryFn: (): Promise<ModelOptionsResponse> => {
-      if (gateway && activeSessionId) {
-        return gateway.request<ModelOptionsResponse>('model.options', { session_id: activeSessionId })
-      }
-
-      return getGlobalModelOptions()
+  const queryKey = ['model-options', activeSessionId || 'global']
+  const fetchOptions = (refresh = false): Promise<ModelOptionsResponse> => {
+    if (gateway && activeSessionId) {
+      return gateway.request<ModelOptionsResponse>('model.options', {
+        session_id: activeSessionId,
+        full_catalog: true,
+        refresh
+      })
     }
-  })
+    return getGlobalModelOptions(refresh)
+  }
+  const modelOptions = useQuery({ queryKey, queryFn: () => fetchOptions() })
+
+  const refreshModels = async () => {
+    setRefreshing(true)
+    setRefreshError(false)
+    try {
+      const options = await fetchOptions(true)
+      await queryClient.cancelQueries({ queryKey, exact: true })
+      queryClient.setQueryData(queryKey, options)
+    } catch {
+      setRefreshError(true)
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   const { model: optionsModel, provider: optionsProvider } = currentPickerSelection(
     !!activeSessionId,
@@ -267,7 +286,21 @@ export function ModelMenuPanel({ gateway, onSelectModel, requestGateway }: Model
       )}
 
       <DropdownMenuSeparator className="mx-0" />
-
+      {refreshError && (
+        <div className="px-2 py-1 text-sm" role="alert">
+          {copy.refreshFailed}
+        </div>
+      )}
+      <DropdownMenuItem
+        className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
+        disabled={refreshing}
+        onSelect={event => {
+          event.preventDefault()
+          void refreshModels()
+        }}
+      >
+        {refreshing ? copy.refreshingModels : copy.refreshModels}
+      </DropdownMenuItem>
       <DropdownMenuItem
         className={cn(dropdownMenuRow, 'text-(--ui-text-tertiary)')}
         onSelect={() => setModelVisibilityOpen(true)}

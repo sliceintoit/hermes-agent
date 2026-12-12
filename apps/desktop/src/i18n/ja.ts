@@ -1662,6 +1662,9 @@ export const ja = defineLocale({
       search: 'モデルを検索',
       noModels: 'モデルが見つかりません',
       editModels: 'モデルを編集…',
+      refreshModels: 'モデル一覧を更新',
+      refreshingModels: 'モデル一覧を更新中…',
+      refreshFailed: 'モデル一覧を更新できませんでした。もう一度お試しください。',
       fast: '高速',
       medium: '中'
     },

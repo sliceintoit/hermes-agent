@@ -5183,6 +5183,8 @@ def fetch_nous_models(
     verify: bool | str = True,
 ) -> List[str]:
     """Fetch available model IDs from the Nous inference API."""
+    from hermes_cli.models import _openrouter_model_supports_tools
+
     timeout = httpx.Timeout(timeout_seconds)
     with httpx.Client(timeout=timeout, headers={"Accept": "application/json"}, verify=verify) as client:
         response = client.get(
@@ -5206,7 +5208,7 @@ def fetch_nous_models(
 
     model_ids: List[str] = []
     for item in data:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or not _openrouter_model_supports_tools(item):
             continue
         model_id = item.get("id")
         if isinstance(model_id, str) and model_id.strip():

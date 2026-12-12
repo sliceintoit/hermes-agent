@@ -5504,6 +5504,31 @@ def test_model_options_does_not_overwrite_curated_models(monkeypatch):
     assert listing.call_count == 1
 
 
+def test_desktop_model_options_refresh_discovers_nous_beyond_initial_cap():
+    from hermes_cli import models
+    from hermes_cli.inventory import ConfigContext
+
+    ctx = ConfigContext("nous", "example/current", "", {}, [])
+    method = server._methods["model.options"]
+    curated = [f"example/model-{i}" for i in range(60)]
+    with (
+        patch("hermes_cli.inventory.load_picker_context", return_value=ctx),
+        patch.object(models, "get_curated_nous_model_ids", return_value=curated),
+        patch.object(models, "cached_provider_model_ids", return_value=["qwen/qwen4-max"]) as discover,
+        patch.object(models, "get_pricing_for_provider", return_value={}),
+        patch.object(models, "check_nous_free_tier", return_value=False),
+        patch.object(models, "union_with_portal_paid_recommendations", side_effect=lambda ids, *_: (ids, [])),
+        patch("hermes_cli.auth._load_auth_store", return_value={"providers": {"nous": {}}}),
+        patch("hermes_cli.auth.get_provider_auth_state", return_value={"logged_in": True}),
+    ):
+        result = method(99, {"full_catalog": True, "refresh": True})
+
+    assert "result" in result, result
+    nous = next(p for p in result["result"]["providers"] if p["slug"] == "nous")
+    assert nous["models"] == [*curated, "qwen/qwen4-max"]
+    discover.assert_any_call("nous", force_refresh=True)
+
+
 def test_model_options_propagates_list_exception(monkeypatch):
     """If list_authenticated_providers itself raises, surface as an RPC
     error rather than swallowing to a blank picker."""
