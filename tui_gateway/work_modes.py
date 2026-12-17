@@ -19,7 +19,7 @@ DEFAULT_WORK_MODE: Final = "everyday"
 WORK_MODE_TOOLSETS: Final[dict[str, tuple[str, ...] | None]] = {
     "everyday": ("core",),
     "search_read": ("read_only", "web", "vision"),
-    "build_websites": ("coding", "browser_auth"),
+    "build_websites": ("coding", "browser_auth", "computer_use"),
     "automate": ("automation",),
     "robinhood_research": ("core", "robinhood_research"),
     "more": None,
