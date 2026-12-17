@@ -363,6 +363,41 @@ def test_write_json_drops_detached_ws_frames(monkeypatch):
         server._sessions.pop("detached-sid", None)
 
 
+def test_completion_log_identifies_detached_session_without_reply(monkeypatch, caplog):
+    monkeypatch.setitem(server._sessions, "runtime-id", {
+        "session_key": "stored-id",
+        "transport": server._detached_ws_transport,
+    })
+    with caplog.at_level("INFO", logger="tui_gateway.server"):
+        server._emit("message.delta", "runtime-id", {"text": "private reply"})
+        server._emit("message.complete", "runtime-id", {"text": "private reply"})
+
+    records = [r.getMessage() for r in caplog.records if "chat_completion" in r.getMessage()]
+    assert len(records) == 1
+    assert "session=stored-id runtime=runtime-id" in records[0]
+    assert "session_lookup=hit route=detached outcome=dropped has_text=True" in records[0]
+    assert "private reply" not in caplog.text
+
+
+@pytest.mark.parametrize("sid,lookup", [("missing-runtime", "miss"), ("", "unscoped")])
+def test_completion_log_identifies_fallback(monkeypatch, caplog, sid, lookup):
+    class DispatchTransport:
+        def write(self, obj):
+            frames.append(obj)
+            return True
+
+    frames = []
+    transport = DispatchTransport()
+    monkeypatch.setattr(server, "current_transport", lambda: transport)
+    monkeypatch.setitem(server._sessions, "", {"transport": server._detached_ws_transport})
+    with caplog.at_level("INFO", logger="tui_gateway.server"):
+        server._emit("message.complete", sid, {"text": "private reply"})
+
+    assert [frame["params"]["session_id"] for frame in frames] == [sid]
+    assert f"session_lookup={lookup} route=DispatchTransport outcome=accepted" in caplog.text
+    assert "private reply" not in caplog.text
+
+
 def test_tui_verbose_tool_details_fail_closed_when_redaction_fails(monkeypatch):
     redact_module = types.ModuleType("agent.redact")
 

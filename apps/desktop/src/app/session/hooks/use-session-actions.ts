@@ -884,6 +884,14 @@ export function useSessionActions({
         patchSessionWorkspace(effectiveStoredSessionId, runtimeInfo?.cwd)
 
         resumedRunning = Boolean((resumed as { running?: boolean }).running)
+        const liveState = sessionStateByRuntimeIdRef.current.get(resumed.session_id)
+        if (liveState && (messagesForView.length < liveState.messages.length || (resumedRunning && !liveState.busy))) {
+          console.info(
+            `[chat_completion] runtime=${resumed.session_id} outcome=resume_replaces_state ` +
+              `live_messages=${liveState.messages.length} resume_messages=${messagesForView.length} ` +
+              `live_busy=${liveState.busy} resume_running=${resumedRunning}`
+          )
+        }
         updateSessionState(
           resumed.session_id,
           state => ({

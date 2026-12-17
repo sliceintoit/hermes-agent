@@ -902,6 +902,11 @@ export function useMessageStream({
         }
       } else if (event.type === 'message.complete') {
         if (!sessionId) {
+          console.info(
+            `[chat_completion] outcome=dropped_no_session has_text=${Boolean(
+              (coerceGatewayText(payload?.text) || coerceGatewayText(payload?.rendered)).trim()
+            )}`
+          )
           return
         }
 
@@ -919,6 +924,7 @@ export function useMessageStream({
 
         const finalText = coerceGatewayText(payload?.text) || coerceGatewayText(payload?.rendered)
         completeAssistantMessage(sessionId, finalText)
+        console.info(`[chat_completion] runtime=${sessionId} outcome=handled has_text=${Boolean(finalText.trim())}`)
 
         if (isActiveEvent) {
           setTurnStartedAt(null)

@@ -5259,10 +5259,12 @@ function createWindow() {
   // because Electron warns when handlers depend on that legacy shape.
   mainWindow.webContents.on('console-message', event => {
     const level = event?.level
-
-    if (level !== 'error' && level !== 3) return
-
     const text = event?.message
+    if (text?.startsWith('[chat_completion] ')) {
+      rememberLog(`[renderer] ${text}`)
+      return
+    }
+    if (level !== 'error' && level !== 3) return
     const src = event?.sourceId || event?.sourceUrl
     const lineNo = event?.lineNumber
     rememberLog(`[renderer console] ${text} (${src}:${lineNo})`)

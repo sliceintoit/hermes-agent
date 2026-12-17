@@ -826,12 +826,32 @@ def write_json(obj: dict) -> bool:
     3. Otherwise the module-level stdio transport, matching the historical
        behaviour and keeping tests that monkey-patch ``_real_stdout`` green.
     """
-    if obj.get("method") == "event":
-        sid = ((obj.get("params") or {}).get("session_id")) or ""
-        if sid and (t := (_sessions.get(sid) or {}).get("transport")) is not None:
-            return t.write(obj)
+    params = (obj.get("params") or {}) if obj.get("method") == "event" else {}
+    sid = params.get("session_id") or ""
+    session = _sessions.get(sid) if sid else None
+    transport = session.get("transport") if session else None
+    target = transport if transport is not None else (current_transport() or _stdio_transport)
+    if params.get("type") != "message.complete":
+        return target.write(obj)
 
-    return (current_transport() or _stdio_transport).write(obj)
+    lookup = "hit" if session is not None else ("miss" if sid else "unscoped")
+    session_key = (session or {}).get("session_key") or sid
+    accepted = target.write(obj)
+    payload = params.get("payload")
+    text = payload.get("text") if isinstance(payload, dict) else None
+    # A successful write is not a renderer acknowledgement (a WS send
+    # can still be queued). Log the lookup and target used for this attempt.
+    logger.log(
+        logging.INFO if accepted else logging.WARNING,
+        "chat_completion session=%s runtime=%s session_lookup=%s route=%s outcome=%s has_text=%s",
+        session_key,
+        sid,
+        lookup,
+        "detached" if target is _detached_ws_transport else type(target).__name__,
+        "accepted" if accepted else "dropped",
+        isinstance(text, str) and bool(text.strip()),
+    )
+    return accepted
 
 
 def _emit(event: str, sid: str, payload: dict | None = None):
