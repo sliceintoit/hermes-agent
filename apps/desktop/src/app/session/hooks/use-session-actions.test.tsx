@@ -663,5 +663,9 @@ describe('resumeSession warm-cache mapping integrity', () => {
     const methods = requestGateway.mock.calls.map(([method]) => method)
     expect(methods).not.toContain('session.resume')
     expect(runtimeIdByStoredSessionIdRef.current.get('stored-A')).toBe('rt-A')
+
+    // Reopening the socket must rebind even a valid warm runtime.
+    await (resume! as (id: string, focus: boolean, reconnect: boolean) => Promise<unknown>)('stored-A', true, true)
+    expect(requestGateway.mock.calls.map(([method]) => method)).toContain('session.resume')
   })
 })

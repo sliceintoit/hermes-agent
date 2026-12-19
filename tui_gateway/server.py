@@ -477,14 +477,20 @@ def _attach_worker(sid: str, session: dict, worker) -> None:
     worker.close()
 
 
-def _close_session_by_id(sid: str, *, end_reason: str = "tui_close") -> bool:
+def _close_session_by_id(sid: str, *, end_reason: str = "tui_close", expected_owner=None) -> bool:
     """Single idempotent teardown for one session: pop it under the sessions
     lock, then finalize, unregister notify, close agent + slash worker via the
     shared ``_teardown_session`` path. Returns True iff it closed a live
     session. The ``_finalized`` / worker ``_closed`` guards make concurrent or
     repeat calls (e.g. session.close racing the WS-orphan reaper) harmless."""
-    with _sessions_lock:
+    with _sessions_lock, _viewer_lock:
+        if expected_owner is not None:
+            expected, transport = expected_owner
+            if _sessions.get(sid) is not expected or expected.get("transport") is not transport:
+                return False
         session = _sessions.pop(sid, None)
+        if session is not None:
+            session["_closing"] = True
     if session is None:
         return False
     _teardown_session(session, end_reason=end_reason)
@@ -551,6 +557,22 @@ def _schedule_ws_orphan_reap(sid: str) -> None:
     timer.start()
 
 
+_viewer_lock = threading.Lock()
+
+
+def _bind_viewer(session, transport):
+    with _viewer_lock:
+        if session.get("_closing") or _transport_is_dead(transport):
+            return
+        viewers = session.setdefault("viewers", {})
+        previous = session.get("transport")
+        if (not session.get("close_on_disconnect") and previous is not None
+                and previous is not _stdio_transport and not _transport_is_dead(previous)):
+            viewers.setdefault(previous, time.monotonic())
+        viewers[transport] = time.monotonic()
+        session["transport"] = transport
+
+
 def _close_sessions_for_transport(
     transport, *, end_reason: str = "ws_disconnect"
 ) -> tuple[int, int]:
@@ -568,18 +590,29 @@ def _close_sessions_for_transport(
 
     Returns ``(reaped, detached)`` counts for disconnect-path observability."""
     with _sessions_lock:
-        owned = [(sid, s) for sid, s in _sessions.items() if s.get("transport") is transport]
+        sessions = list(_sessions.items())
     reaped = 0
     detached = 0
-    for sid, session in owned:
+    for sid, session in sessions:
+        with _viewer_lock:
+            viewers = session.get("viewers", {})
+            viewers.pop(transport, None)
+            if session.get("transport") is not transport:
+                continue
+            live = []
+            if not session.get("close_on_disconnect"):
+                # A pop-out can close before or after the original window.
+                # Only return the stream to a still-connected viewer (#83716).
+                live = [v for v in viewers if not _transport_is_dead(v)]
+                session["transport"] = max(live, key=viewers.__getitem__) if live else _detached_ws_transport
         if session.get("close_on_disconnect"):
-            _close_session_by_id(sid, end_reason=end_reason)
-            reaped += 1
+            if _close_session_by_id(sid, end_reason=end_reason, expected_owner=(session, transport)):
+                reaped += 1
         else:
-            # Point detached sessions at the drop sentinel (NOT real stdio) so
-            # _ws_session_is_orphaned recognizes them and the grace-reap can
-            # actually fire; a standalone `hermes --tui` keeps real _stdio.
-            session["transport"] = _detached_ws_transport
+            logger.info("chat_route session=%s runtime=%s reason=%s outcome=%s",
+                        session.get("session_key"), sid, end_reason, "rebound" if live else "detached")
+            if live:
+                continue
             detached += 1
             try:
                 _schedule_ws_orphan_reap(sid)
@@ -5142,7 +5175,7 @@ def _live_session_payload(
         if cols is not None:
             session["cols"] = cols
         if transport is not None:
-            session["transport"] = transport
+            _bind_viewer(session, transport)
         if touch:
             session["last_active"] = time.time()
         history = list(session.get("display_history_prefix") or []) + list(
@@ -6167,7 +6200,7 @@ def _(rid, params: dict) -> dict:
     # streaming events on the active websocket even if an earlier disconnect
     # or fallback moved the session transport to stdio.
     if (t := current_transport()) is not None:
-        session["transport"] = t
+        _bind_viewer(session, t)
     with session["history_lock"]:
         if session.get("running"):
             return _err(rid, 4009, "session busy")

@@ -1249,6 +1249,8 @@ def test_session_resume_profile_uses_profile_db_cwd(monkeypatch, tmp_path):
 
         assert "error" not in resp
         sid = resp["result"]["session_id"]
+        # Default resume defers agent construction; wait before inspecting the fake's arguments.
+        assert server._sessions[sid]["agent_ready"].wait(timeout=2)
         assert captured["agent_db"] is profile_db
         assert server._sessions[sid]["cwd"] == str(profile_cwd)
         assert resp["result"]["info"]["cwd"] == str(profile_cwd)
@@ -1845,6 +1847,190 @@ def test_finalize_session_closes_slash_worker(monkeypatch):
     server._finalize_session(session)
     server._teardown_session(session)
     assert closed["count"] == 1
+
+
+def test_close_transport_rebinds_session_to_remaining_viewer(monkeypatch):
+    """Closing a pop-out window's transport must re-bind the session to a
+    still-open window instead of stranding it on the drop sentinel (#83716)."""
+    reap_calls = []
+    monkeypatch.setattr(server, "_schedule_ws_orphan_reap", lambda sid: reap_calls.append(sid))
+
+    class _LiveTransport:
+        def write(self, *a, **k):
+            return True
+
+    main = _LiveTransport()
+    popout = _LiveTransport()
+    session = _session(transport=popout, running=False)
+    session["viewers"] = {main: 100.0, popout: 200.0}
+    server._sessions["multi-sid"] = session
+
+    reaped, detached = server._close_sessions_for_transport(popout)
+
+    assert reaped == 0 and detached == 0
+    assert session["transport"] is main
+    assert "multi-sid" not in reap_calls
+    assert server._ws_session_is_orphaned(session) is False
+
+
+def test_close_transport_detaches_when_no_viewers_remain(monkeypatch):
+    """The last viewer closing still lands the session on the drop sentinel
+    and schedules the grace reap (unchanged single-window behavior)."""
+    reap_calls = []
+    monkeypatch.setattr(server, "_schedule_ws_orphan_reap", lambda sid: reap_calls.append(sid))
+
+    class _LiveTransport:
+        def write(self, *a, **k):
+            return True
+
+    only = _LiveTransport()
+    session = _session(transport=only, running=False)
+    session["viewers"] = {only: 100.0}
+    server._sessions["solo-sid"] = session
+
+    reaped, detached = server._close_sessions_for_transport(only)
+
+    assert reaped == 0 and detached == 1
+    assert session["transport"] is server._detached_ws_transport
+    assert reap_calls == ["solo-sid"]
+
+
+def test_non_owner_disconnect_cannot_be_selected_later(monkeypatch):
+    monkeypatch.setattr(server, "_schedule_ws_orphan_reap", lambda sid: None)
+    from unittest.mock import Mock
+    first, second = Mock(), Mock()
+    session = _session(transport=first, running=False)
+    server._sessions["viewer-close"] = session
+    server._live_session_payload("viewer-close", session, transport=second)
+    assert first in session["viewers"]
+    server._close_sessions_for_transport(first)
+    assert first not in session["viewers"]
+    assert session["transport"] is second
+    server._close_sessions_for_transport(second)
+    assert session["transport"] is server._detached_ws_transport
+
+
+def test_viewer_churn_and_newest_survivor(monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(server, "_schedule_ws_orphan_reap", lambda sid: None)
+    main, recent = Mock(), Mock()
+    session = _session(transport=main, running=False)
+    server._sessions["churn"] = session
+    server._live_session_payload("churn", session, transport=recent)
+    for _ in range(100):
+        extra = Mock()
+        server._live_session_payload("churn", session, transport=extra)
+        server._close_sessions_for_transport(extra)
+        assert session["transport"] is recent
+        assert set(session["viewers"]) == {main, recent}
+
+
+def test_immediate_close_rechecks_owner_before_removing_session(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from unittest.mock import Mock
+
+    old, new = Mock(), Mock()
+    sid = 'immediate-race'
+    session = _session(transport=old, running=False)
+    session['close_on_disconnect'] = True
+    server._sessions[sid] = session
+    entered, proceed = Event(), Event()
+    close = server._close_session_by_id
+    teardown = Mock()
+    monkeypatch.setattr(server, '_teardown_session', teardown)
+
+    def paused_close(*args, **kwargs):
+        entered.set()
+        assert proceed.wait(5)
+        return close(*args, **kwargs)
+
+    monkeypatch.setattr(server, '_close_session_by_id', paused_close)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(server._close_sessions_for_transport, old)
+        try:
+            assert entered.wait(5)
+            server._live_session_payload(sid, session, transport=new)
+        finally:
+            proceed.set()
+        assert pending.result(timeout=5) == (0, 0)
+    assert server._sessions[sid]['transport'] is new
+    assert old not in session['viewers']
+    teardown.assert_not_called()
+    assert server._close_sessions_for_transport(new) == (1, 0)
+    teardown.assert_called_once()
+    # Reverse ordering: a stale reference must not revive a closed session.
+    late = Mock()
+    server._bind_viewer(session, late)
+    assert sid not in server._sessions
+    assert session['transport'] is not late
+    assert late not in session['viewers']
+
+
+def test_resume_racing_close_keeps_replacement(monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(server, "_schedule_ws_orphan_reap", lambda sid: None)
+    old = Mock()
+    session = _session(transport=old, running=False)
+    server._sessions["race"] = session
+    barrier = Barrier(2, timeout=5)
+
+    def close(previous):
+        barrier.wait()
+        server._close_sessions_for_transport(previous)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        for _ in range(100):
+            replacement = Mock()
+            pending = pool.submit(close, old)
+            barrier.wait()
+            server._live_session_payload("race", session, transport=replacement)
+            pending.result(timeout=5)
+            assert session["transport"] is replacement
+            assert set(session["viewers"]) == {replacement}
+            old = replacement
+
+
+def test_close_transport_skips_dead_remaining_viewers(monkeypatch):
+    """A viewer whose socket is already dead must not win the re-bind."""
+    reap_calls = []
+    monkeypatch.setattr(server, "_schedule_ws_orphan_reap", lambda sid: reap_calls.append(sid))
+
+    class _LiveTransport:
+        def write(self, *a, **k):
+            return True
+
+    dead = _LiveTransport()
+    dead._closed = True
+    owner = _LiveTransport()
+    session = _session(transport=owner, running=False)
+    session["viewers"] = {dead: 100.0, owner: 200.0}
+    server._sessions["dead-viewer-sid"] = session
+
+    reaped, detached = server._close_sessions_for_transport(owner)
+
+    assert detached == 1
+    assert session["transport"] is server._detached_ws_transport
+    assert reap_calls == ["dead-viewer-sid"]
+
+
+def test_live_session_payload_registers_transport_as_viewer():
+    """Resume/activate through _live_session_payload must register the caller
+    as a viewer so the disconnect path has something to re-bind to (#83716)."""
+    class _LiveTransport:
+        def write(self, *a, **k):
+            return True
+
+    t = _LiveTransport()
+    session = _session(transport=server._detached_ws_transport, running=False)
+    server._live_session_payload("viewer-sid", session, transport=t)
+
+    assert session["transport"] is t
+    assert t in session.get("viewers", {})
 
 
 def test_ws_orphan_reap_spares_reattached_session(monkeypatch):
@@ -7790,7 +7976,7 @@ def test_close_sessions_for_transport_closes_flagged_repoints_rest(monkeypatch):
     seen = []
     monkeypatch.setattr(
         server, "_close_session_by_id",
-        lambda sid, *, end_reason: bool(seen.append((sid, end_reason))) or True,
+        lambda sid, *, end_reason, expected_owner: bool(seen.append((sid, end_reason))) or True,
     )
     # Detached session "b" would schedule a real grace-reap threading.Timer that
     # outlives the test; grace=0 short-circuits it so no thread lingers.
