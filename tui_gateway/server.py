@@ -2812,7 +2812,8 @@ def _session_info(agent, session: dict | None = None) -> dict:
         yolo = False
     info: dict = {
         "model": getattr(agent, "model", ""),
-        "provider": getattr(agent, "provider", ""),
+        # Desktop reuses this value in session.create, just like a stored row.
+        "provider": _runtime_model_config(agent).get("provider", ""),
         "reasoning_effort": reasoning_effort,
         "service_tier": service_tier,
         "fast": service_tier == "priority",
@@ -9775,7 +9776,7 @@ def _(rid, params: dict) -> dict:
         # agent attributes must NOT clobber disk config (with_overrides
         # is truthy-only).
         ctx = load_picker_context().with_overrides(
-            current_provider=getattr(agent, "provider", "") if agent else "",
+            current_provider=_runtime_model_config(agent).get("provider", "") if agent else "",
             current_model=(
                 (getattr(agent, "model", "") if agent else "") or _resolve_model()
             ),
@@ -9855,7 +9856,7 @@ def _(rid, params: dict) -> dict:
         session = _sessions.get(params.get("session_id", ""))
         agent = session.get("agent") if session else None
         ctx = load_picker_context().with_overrides(
-            current_provider=getattr(agent, "provider", "") if agent else "",
+            current_provider=_runtime_model_config(agent).get("provider", "") if agent else "",
             current_model=(
                 (getattr(agent, "model", "") if agent else "") or _resolve_model()
             ),

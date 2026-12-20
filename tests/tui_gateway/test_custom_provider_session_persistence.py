@@ -65,6 +65,14 @@ def _custom_agent(base_url=MIMO_URL):
 
 
 class TestRuntimeModelConfigPersistsEntryIdentity:
+    def test_session_info_returns_reusable_provider(self, monkeypatch):
+        from tui_gateway.server import _session_info
+
+        monkeypatch.setattr(rp, "load_config", lambda: LEGACY_LIST_CONFIG)
+        agent = _custom_agent()
+        assert _session_info(agent)["provider"] == "custom:mimo-v2.5-pro"
+        assert agent.provider == "custom"
+
     def test_persists_menu_key_instead_of_resolved_custom(self, monkeypatch):
         monkeypatch.setattr(rp, "load_config", lambda: LEGACY_LIST_CONFIG)
 
