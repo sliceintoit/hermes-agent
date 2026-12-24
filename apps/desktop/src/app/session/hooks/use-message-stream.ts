@@ -1027,7 +1027,10 @@ export function useMessageStream({
         const command = typeof payload?.command === 'string' ? payload.command : ''
         const description = typeof payload?.description === 'string' ? payload.description : 'dangerous command'
 
+        const traceId = typeof payload?.trace_id === 'string' ? payload.trace_id : 'unknown'
+        console.info(`[approval_trace] id=${traceId} stage=received runtime=${sessionId} active=${isActiveEvent} focused=${document.hasFocus()}`)
         setApprovalRequest({
+          traceId,
           // false only when a tirith warning forbids it; backend omits the field otherwise.
           allowPermanent: payload?.allow_permanent !== false,
           command,

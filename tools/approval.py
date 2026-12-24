@@ -1327,6 +1327,10 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict,
     primary_key = approval_data.get("pattern_key", "")
     all_keys = approval_data.get("pattern_keys", [primary_key])
 
+    import uuid
+    trace = uuid.uuid4().hex
+    started = time.monotonic()
+    logger.info("approval_trace id=%s stage=requested", trace)
     entry = _ApprovalEntry(approval_data)
     with _lock:
         _gateway_queues.setdefault(session_key, []).append(entry)
@@ -1353,9 +1357,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict,
 
     # Notify the user (bridges sync agent thread → async gateway)
     try:
-        notify_cb(approval_data)
+        notify_cb(dict(approval_data, trace_id=trace))
     except Exception as exc:
-        logger.warning("Gateway approval notify failed: %s", exc)
+        logger.warning("approval_trace id=%s stage=notify_failed error=%s", trace, type(exc).__name__)
         _drop_entry()
         return {"resolved": False, "choice": None, "notify_failed": True}
 
@@ -1395,6 +1399,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict,
     # mean the user never responded; report that explicitly so plugins can
     # distinguish timeout from explicit deny.
     _outcome = "timeout" if not resolved else (choice if choice else "timeout")
+    logger.info("approval_trace id=%s stage=%s elapsed_ms=%d", trace,
+                "resolved" if resolved else "timeout", (time.monotonic() - started) * 1000)
     _fire_approval_hook(
         "post_approval_response",
         command=command,

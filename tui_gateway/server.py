@@ -831,6 +831,17 @@ def write_json(obj: dict) -> bool:
     session = _sessions.get(sid) if sid else None
     transport = session.get("transport") if session else None
     target = transport if transport is not None else (current_transport() or _stdio_transport)
+    if params.get("type") == "approval.request":
+        data = params.get("payload")
+        if not isinstance(data, dict):
+            return target.write(obj)
+        if not data.get("trace_id"):
+            data = dict(data, trace_id=uuid.uuid4().hex)
+            obj = dict(obj, params=dict(params, payload=data))
+        accepted = target.write(obj)
+        logger.info("approval_trace id=%s stage=dispatch runtime=%s lookup=%s route=%s accepted=%s",
+                    data.get("trace_id", "unknown"), sid, session is not None, type(target).__name__, accepted)
+        return accepted
     if params.get("type") != "message.complete":
         return target.write(obj)
 

@@ -68,6 +68,7 @@ export type GatewayEventPayload = {
   description?: string
   // False when a tirith content-security warning forbids a permanent allow.
   allow_permanent?: boolean
+  trace_id?: string
   // secret.request (skill credential capture)
   env_var?: string
   prompt?: string
