@@ -864,6 +864,25 @@ def write_json(obj: dict) -> bool:
     session = _sessions.get(sid) if sid else None
     transport = session.get("transport") if session else None
     target = transport if transport is not None else (current_transport() or _stdio_transport)
+    if params.get("type") == "approval.request":
+        data = params.get("payload")
+        if not isinstance(data, dict):
+            return target.write(obj)
+        if not data.get("trace_id"):
+            data = dict(data, trace_id=uuid.uuid4().hex)
+            obj = dict(obj, params=dict(params, payload=data))
+        accepted = target.write(obj)
+        logger.info("approval_trace id=%s stage=dispatch runtime=%s lookup=%s route=%s accepted=%s",
+                    data.get("trace_id", "unknown"), sid, session is not None, type(target).__name__, accepted)
+        return accepted
+    if session and params.get("type") in ("message.start", "message.complete"):
+        with _viewer_lock:
+            target = session.get("transport") or target
+            if target is _detached_ws_transport:
+                # Only turn boundaries, never deltas. Full history remains canonical.
+                pending = session.setdefault("missed_events", [])
+                pending.append(obj)
+                del pending[:-16]
     if params.get("type") != "message.complete":
         return target.write(obj)
 
@@ -5172,11 +5191,17 @@ def _live_session_payload(
     touch: bool = False,
     transport: Transport | None = None,
 ) -> dict:
+    recover_prompt = False
     with session["history_lock"]:
         if cols is not None:
             session["cols"] = cols
         if transport is not None:
+            recover_prompt = session.get("transport") is _detached_ws_transport
             _bind_viewer(session, transport)
+            # A full resume returns canonical history instead of a final event.
+            with _viewer_lock:
+                if session.get("transport") is transport:
+                    session.pop("missed_events", None)
         if touch:
             session["last_active"] = time.time()
         history = list(session.get("display_history_prefix") or []) + list(
@@ -5196,6 +5221,8 @@ def _live_session_payload(
     }
     if inflight:
         payload["inflight"] = inflight
+    if recover_prompt and running and session.get("transport") is transport:
+        _restore_pending_prompt(sid, session)
     return payload
 
 
@@ -5503,6 +5530,59 @@ def _(rid, params: dict) -> dict:
             return _ok(rid, {"failed": True, "state": "failed"})
 
     return _ok(rid, {"failed": False, "state": state})
+
+
+def _restore_pending_prompt(sid, session):
+    from tools.approval import pending_gateway_prompt
+    prompt = pending_gateway_prompt(session.get("session_key") or sid)
+    if prompt:
+        _emit("approval.request", sid, prompt)
+
+
+@method("session.rebind_running")
+def _rebind_running(rid, params):
+    """Reconnect a background runtime without stealing another viewer's stream."""
+    sid = params.get("session_id")
+    transport = current_transport()
+    with _viewer_lock:
+        session = _sessions.get(sid) if isinstance(sid, str) else None
+        if (not session or session.get("_closing")
+                or session.get("_finalized") or session.get("close_on_disconnect")
+                or transport is None or _transport_is_dead(transport)):
+            return _ok(rid, {"running": False})
+        detached = session.get("transport") is _detached_ws_transport
+        if not detached:
+            return _ok(rid, {"running": bool(session.get("running") and session.get("transport") is transport)})
+        if session.get("recovering"):
+            return _ok(rid, {"running": False, "retry": True})
+        session["recovering"] = True
+    # Keep the route detached until caught up. Never hold the viewer lock during I/O.
+    try:
+        while True:
+            with _viewer_lock:
+                if (session.get("transport") is not _detached_ws_transport or session.get("_closing")
+                        or session.get("_finalized") or _transport_is_dead(transport)):
+                    return _ok(rid, {"running": False})
+                pending = session.get("missed_events")
+                if not pending:
+                    if not session.get("running"):
+                        return _ok(rid, {"running": False})
+                    session["transport"] = transport
+                    session.setdefault("viewers", {})[transport] = time.monotonic()
+                    break
+                event = pending[0]
+            if not transport.write(event):
+                return _ok(rid, {"running": False, "retry": True})
+            with _viewer_lock:
+                if pending and pending[0] is event:
+                    pending.pop(0)
+            logger.info("chat_route runtime=%s reason=recovery event=%s", sid, event["params"]["type"])
+    finally:
+        with _viewer_lock:
+            session.pop("recovering", None)
+    logger.info("chat_route runtime=%s reason=background_reconnect outcome=restored", sid)
+    _restore_pending_prompt(sid, session)
+    return _ok(rid, {"running": True})
 
 
 @method("session.usage")
@@ -7822,6 +7902,7 @@ def _(rid, params: dict) -> dict:
                     session["session_key"],
                     params.get("choice", "deny"),
                     resolve_all=params.get("all", False),
+                    **({"trace_id": params["trace_id"]} if "trace_id" in params else {}),
                 )
             },
         )

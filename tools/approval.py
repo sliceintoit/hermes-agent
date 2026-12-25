@@ -724,8 +724,15 @@ def unregister_gateway_notify(session_key: str) -> None:
         entry.event.set()
 
 
+def pending_gateway_prompt(session_key: str):
+    """Snapshot the current FIFO head, never a saved notification."""
+    with _lock:
+        queue = _gateway_queues.get(session_key)
+        return dict(queue[0].data) if queue else None
+
+
 def resolve_gateway_approval(session_key: str, choice: str,
-                             resolve_all: bool = False) -> int:
+                             resolve_all: bool = False, *, trace_id=None) -> int:
     """Called by the gateway's /approve or /deny handler to unblock
     waiting agent thread(s).
 
@@ -738,6 +745,8 @@ def resolve_gateway_approval(session_key: str, choice: str,
     with _lock:
         queue = _gateway_queues.get(session_key)
         if not queue:
+            return 0
+        if trace_id is not None and (resolve_all or queue[0].data.get('trace_id') != trace_id):
             return 0
         if resolve_all:
             targets = list(queue)
@@ -1327,7 +1336,11 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict,
     primary_key = approval_data.get("pattern_key", "")
     all_keys = approval_data.get("pattern_keys", [primary_key])
 
-    entry = _ApprovalEntry(approval_data)
+    import uuid
+    trace = uuid.uuid4().hex
+    started = time.monotonic()
+    logger.info("approval_trace id=%s stage=requested", trace)
+    entry = _ApprovalEntry(dict(approval_data, trace_id=trace))
     with _lock:
         _gateway_queues.setdefault(session_key, []).append(entry)
 
@@ -1353,9 +1366,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict,
 
     # Notify the user (bridges sync agent thread → async gateway)
     try:
-        notify_cb(approval_data)
+        notify_cb(dict(entry.data))
     except Exception as exc:
-        logger.warning("Gateway approval notify failed: %s", exc)
+        logger.warning("approval_trace id=%s stage=notify_failed error=%s", trace, type(exc).__name__)
         _drop_entry()
         return {"resolved": False, "choice": None, "notify_failed": True}
 
@@ -1395,6 +1408,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict,
     # mean the user never responded; report that explicitly so plugins can
     # distinguish timeout from explicit deny.
     _outcome = "timeout" if not resolved else (choice if choice else "timeout")
+    logger.info("approval_trace id=%s stage=%s elapsed_ms=%d", trace,
+                "resolved" if resolved else "timeout", (time.monotonic() - started) * 1000)
     _fire_approval_hook(
         "post_approval_response",
         command=command,

@@ -84,6 +84,21 @@ describe('PendingToolApproval', () => {
     expect($approvalRequest.get()).toBeNull()
   })
 
+  it('does not dismiss a replacement approval on a late acknowledgement', async () => {
+    const rpc = mockGateway()
+    setRequest()
+    const current = $approvalRequest.get()!
+    setApprovalRequest({ ...current, traceId: 'first' })
+    rpc.mockImplementationOnce(async () => {
+      setApprovalRequest({ ...current, traceId: 'second' })
+      return { resolved: 0 }
+    })
+    render(<PendingToolApproval part={part('terminal')} />)
+    fireEvent.click(screen.getByRole('button', { name: /Run/ }))
+    await waitFor(() => expect(rpc).toHaveBeenCalledOnce())
+    expect($approvalRequest.get()?.traceId).toBe('second')
+  })
+
   it('reveals the full command inline when the Command toggle is clicked', () => {
     const longCommand = 'python -c "' + 'x'.repeat(400) + '"'
     setRequest(longCommand)

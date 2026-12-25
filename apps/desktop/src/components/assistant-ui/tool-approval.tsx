@@ -48,7 +48,7 @@ export const PendingToolApproval: FC<{ part: ToolPart }> = ({ part }) => {
     return null
   }
 
-  return <ApprovalBar request={request} />
+  return <ApprovalBar key={request.traceId ?? request.sessionId} request={request} />
 }
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iP(hone|ad|od)/.test(navigator.platform)
@@ -70,6 +70,10 @@ const ApprovalBar: FC<{ request: ApprovalRequest }> = ({ request }) => {
   // false when the backend won't honor a permanent allow (tirith warning) → hide "Always allow".
   const allowPermanent = request.allowPermanent !== false
   const hasCommand = request.command.trim().length > 0
+  const traceId = request.traceId ?? 'unknown'
+  useEffect(() => {
+    console.info(`[approval_trace] id=${traceId} stage=rendered focused=${document.hasFocus()} visibility=${document.visibilityState}`)
+  }, [traceId])
 
   const respond = useCallback(
     async (choice: ApprovalChoice) => {
@@ -88,18 +92,21 @@ const ApprovalBar: FC<{ request: ApprovalRequest }> = ({ request }) => {
       setSubmitting(choice)
 
       try {
-        await gateway.request<{ resolved?: boolean }>('approval.respond', {
+        console.info(`[approval_trace] id=${traceId} stage=respond choice=${choice}`)
+        const ack = await gateway.request<{ resolved?: number | boolean }>('approval.respond', {
+          ...(traceId !== 'unknown' ? { trace_id: traceId } : {}),
           choice,
           session_id: request.sessionId ?? undefined
         })
-        triggerHaptic(choice === 'deny' ? 'cancel' : 'submit')
-        clearApprovalRequest(request.sessionId)
+        console.info(`[approval_trace] id=${traceId} stage=ack resolved=${ack?.resolved}`)
+        if (ack?.resolved) triggerHaptic(choice === 'deny' ? 'cancel' : 'submit')
+        clearApprovalRequest(request.sessionId, request.traceId)
       } catch (error) {
         notifyError(error, copy.sendFailed)
         setSubmitting(null)
       }
     },
-    [busy, gateway, request.sessionId]
+    [busy, gateway, request.sessionId, request.traceId, traceId]
   )
 
   // ⌘/Ctrl+Enter → Run, Esc → Reject.

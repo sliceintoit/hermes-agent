@@ -5260,7 +5260,7 @@ function createWindow() {
   mainWindow.webContents.on('console-message', event => {
     const level = event?.level
     const text = event?.message
-    if (text?.startsWith('[chat_completion] ')) {
+    if (text?.startsWith('[chat_completion] ') || text?.startsWith('[approval_trace] ')) {
       rememberLog(`[renderer] ${text}`)
       return
     }

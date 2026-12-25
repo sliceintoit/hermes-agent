@@ -34,7 +34,7 @@ interface PromptStore<T extends KeyedPrompt> {
 // session hint it drops every entry, optionally filtered by request id.
 function keyedPromptStore<T extends KeyedPrompt>(): PromptStore<T> {
   const $all = atom<Record<string, T>>({})
-  const idOf = (value: T): string | undefined => (value as { requestId?: string }).requestId
+  const idOf = (value: T & { requestId?: string; traceId?: string }) => value.requestId ?? value.traceId
 
   return {
     $active: computed([$all, $activeSessionId], (all, activeId) => all[keyFor(activeId)] ?? null),
@@ -69,6 +69,7 @@ function keyedPromptStore<T extends KeyedPrompt>(): PromptStore<T> {
 // resolved via approval.respond {choice, session_id}). It carries no request_id,
 // unlike sudo/secret which are _block()-style request/response.
 export interface ApprovalRequest extends KeyedPrompt {
+  traceId?: string
   // false when the backend won't honor a permanent allow (tirith warning) → hide "Always allow".
   allowPermanent?: boolean
   command: string

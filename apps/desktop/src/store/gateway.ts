@@ -47,6 +47,9 @@ export function setPrimaryGateway(gateway: HermesGateway | null, profile = 'defa
 
 // ── Secondary (pool) backends ──────────────────────────────────────────────
 interface Secondary {
+  offlineSince?: number
+  // Runtime IDs come from this socket, independent of the paginated sidebar.
+  turns: Map<string, symbol>
   profile: string
   gateway: HermesGateway
   offEvent: () => void
@@ -136,6 +139,10 @@ async function reconnectSecondary(entry: Secondary): Promise<void> {
   }
 
   entry.reconnecting = true
+  if (entry.profile !== activeKey && entry.offlineSince !== undefined && Date.now() - entry.offlineSince >= 300_000) {
+    disposeSecondary(entry)
+    return
+  }
 
   try {
     await openSecondary(entry)
@@ -155,6 +162,7 @@ function createSecondary(profile: string): Secondary {
   const gateway = new HermesGateway()
 
   const entry: Secondary = {
+    turns: new Map(),
     profile,
     gateway,
     offEvent: () => {},
@@ -165,14 +173,30 @@ function createSecondary(profile: string): Secondary {
     wantOpen: true
   }
 
-  entry.offEvent = gateway.onEvent(event => config?.onEvent(event))
+  entry.offEvent = gateway.onEvent(event => {
+    const sid = event.session_id
+    if (sid && event.type === 'message.start') entry.turns.set(sid, Symbol())
+    if (sid && (event.type === 'message.complete' || event.type === 'error')) entry.turns.delete(sid)
+    config?.onEvent(event)
+  })
   entry.offState = gateway.onState(state => {
     reportGatewayState(profile, state)
 
     if (state === 'open') {
+      entry.offlineSince = undefined
       entry.reconnectAttempt = 0
       clearTimer(entry)
+      for (const sid of entry.turns.keys()) {
+        const token = Symbol()
+        entry.turns.set(sid, token)
+        void gateway.request<{ running: boolean; retry?: boolean }>('session.rebind_running', { session_id: sid })
+          .then(result => {
+            if (!result.running && !result.retry && entry.turns.get(sid) === token) entry.turns.delete(sid)
+          })
+          .catch(() => console.warn('[chat_route] background rebind failed', sid))
+      }
     } else if ((state === 'closed' || state === 'error') && entry.wantOpen) {
+      entry.offlineSince ??= Date.now()
       scheduleReconnect(entry)
     }
   })
@@ -264,27 +288,25 @@ export function touchSecondaryGateways(): void {
 // (profiles with a running / needs-input session). Bounds cost to live work.
 export function pruneSecondaryGateways(keep: Set<string>): void {
   for (const [key, entry] of [...secondaries]) {
-    if (key === activeKey || keep.has(key)) {
+    if (key === activeKey || keep.has(key) || entry.turns.size > 0) {
       continue
     }
 
-    entry.wantOpen = false
-    clearTimer(entry)
-    entry.offEvent()
-    entry.offState()
-    entry.gateway.close()
-    secondaries.delete(key)
+    disposeSecondary(entry)
   }
+}
+
+function disposeSecondary(entry: Secondary): void {
+  entry.wantOpen = false
+  clearTimer(entry)
+  entry.offEvent()
+  entry.offState()
+  secondaries.delete(entry.profile)
+  entry.gateway.close()
 }
 
 export function closeSecondaryGateways(): void {
   for (const entry of secondaries.values()) {
-    entry.wantOpen = false
-    clearTimer(entry)
-    entry.offEvent()
-    entry.offState()
-    entry.gateway.close()
+    disposeSecondary(entry)
   }
-
-  secondaries.clear()
 }
